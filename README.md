@@ -49,6 +49,16 @@ troca suas atividades por uma nova geração. Se a chamada falhar, a entrada fic
 salva e a tela oferece **Tentar gerar novamente**. Não há troca silenciosa de IA
 real por demonstração.
 
+O modelo padrão é `gemini-3.5-flash-lite`. Se o Google retornar erro 404 por modelo
+indisponível, atualize `PLANO_B_MODELO` no `.env`, reinicie o servidor e clique em
+**Tentar gerar novamente** no planejamento pendente. O modelo anterior,
+`gemini-2.5-flash-lite`, exige uso prévio da família Gemini 2.5 e pode recusar
+contas novas.
+
+O erro 503 indica indisponibilidade temporária do serviço, como alta demanda no
+Google. Aguarde alguns instantes e use **Tentar gerar novamente**. A entrada
+continua salva no mesmo planejamento e não é necessário trocar a chave por esse erro.
+
 ## As três funcionalidades
 
 1. **Controle de fluxo:** três nós e uma aresta condicional decidem entre
@@ -185,5 +195,6 @@ professor, conforme o enunciado fornecido.
 - [Interrupções e revisão humana](https://docs.langchain.com/oss/python/langgraph/interrupts)
 - [Persistência](https://docs.langchain.com/oss/python/langgraph/persistence)
 - [Integração Gemini](https://docs.langchain.com/oss/python/integrations/chat/google_generative_ai)
+- [Disponibilidade dos modelos Gemini](https://aistudio.google.com/docs/deprecations#gemini-2.5-flash-models)
 - [Formulários Streamlit](https://docs.streamlit.io/develop/concepts/architecture/forms)
 - [Observabilidade LangSmith](https://docs.langchain.com/langsmith/observability)

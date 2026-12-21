@@ -33,15 +33,16 @@ def gerar_atividades(materia: str, origem: str) -> Sugestoes:
     if not chave:
         raise ErroIA("Configure GOOGLE_API_KEY no arquivo .env para usar o Gemini.")
 
+    from langchain_core.exceptions import ModelAPIError, ModelNotFoundError
     from langchain_core.messages import HumanMessage, SystemMessage
     from langchain_google_genai import ChatGoogleGenerativeAI
 
-    nome_modelo = os.getenv("PLANO_B_MODELO", "gemini-2.5-flash-lite")
+    nome_modelo = os.getenv("PLANO_B_MODELO", "gemini-3.5-flash-lite")
     try:
         modelo = ChatGoogleGenerativeAI(
             model=nome_modelo,
             google_api_key=chave,
-            temperature=0.3,
+            temperature=None,
             max_tokens=1000,
             timeout=30,
             max_retries=0,
@@ -66,6 +67,22 @@ def gerar_atividades(materia: str, origem: str) -> Sugestoes:
         if not isinstance(conteudo, str) or not conteudo.strip():
             raise ErroIA("O modelo retornou uma resposta vazia. Tente novamente.")
         return Sugestoes(conteudo.strip(), "gemini", nome_modelo)
+    except ModelNotFoundError as erro:
+        raise ErroIA(
+            "O modelo configurado não está disponível para esta conta (erro 404). "
+            "Confira PLANO_B_MODELO no arquivo .env e reinicie a aplicação. "
+            "Depois, clique em Tentar gerar novamente para continuar o mesmo planejamento."
+        ) from erro
+    except ModelAPIError as erro:
+        mensagem = (
+            "O Gemini está com alta demanda e temporariamente indisponível (erro 503). "
+            if getattr(erro, "code", None) == 503
+            else "Falha temporária no serviço do Gemini. "
+        )
+        raise ErroIA(
+            mensagem + "Aguarde alguns instantes e clique em Tentar gerar novamente. "
+            "Seus dados de entrada continuam salvos."
+        ) from erro
     except ErroIA:
         raise
     except Exception as erro:
