@@ -85,6 +85,22 @@ Sessões antigas usam o assunto como nome, sem chamada automática ao modelo. H�
 busca por título ou assunto. O SQLite existente mantém o histórico também depois
 de encerrar o servidor; não é necessário copiar códigos nem criar uma conta.
 
+### Renomear e excluir planejamentos
+
+Clique com o **botão direito** no nome de uma sessão para abrir o menu de ações.
+Também é possível usar o botão **⋯**, inclusive no celular, ou **Shift+F10** com
+o nome focado pelo teclado.
+
+- **Renomear:** escolha um nome de até 60 caracteres. Ele fica salvo e é mantido
+  ao reabrir, revisar ou gerar novamente o roteiro. A alteração não consome IA.
+- **Excluir:** abre uma confirmação com o nome da sessão e o aviso de que a ação
+  é **irreversível**. Apenas **Excluir definitivamente** remove o planejamento e
+  todas as suas revisões; **Cancelar**, `Esc` ou fechar a janela preservam os dados.
+
+Excluir uma sessão mantém outras sessões derivadas dela, com o contexto já
+copiado. O link para abrir a origem é substituído por um aviso quando ela foi
+excluída. Se a sessão aberta for excluída, a interface retorna ao formulário inicial.
+
 ## As funcionalidades do LangGraph
 
 ```mermaid
@@ -172,6 +188,7 @@ regras de demonstração. Fechar uma aba sozinho não comprova persistência do 
 | `ia.py` | Pedido contextual, contrato Pydantic, demonstração, Gemini e erros seguros. |
 | `fluxo.py` | Estado, quatro nós, transições, retomada, contexto anterior e listagem. |
 | `app_web.py` | Formulários, histórico, esclarecimentos, revisão e comparação visual. |
+| `menu_historico.py` | Atalho de clique direito/teclado para o menu nativo do histórico. |
 | `tests/` | Regras, contrato, fluxo, compatibilidade, recuperação e interface. |
 
 É uma aplicação local em um único processo, organizada por responsabilidade.
@@ -182,6 +199,17 @@ e funções determinísticas validam o contrato e preservam cada minuto.
 `TypedDict` documenta o estado do grafo, mas não valida entradas em execução. Essa
 validação fica nas funções de serviço e nos modelos Pydantic da resposta da IA.
 A injeção de um gerador permite testar falhas e transições sem consumir a API.
+
+Os nomes escolhidos pelo estudante ficam na tabela `nomes_planejamentos`, no
+mesmo SQLite, separados do estado de execução. Atualizar o checkpoint apenas
+para trocar um título removeria o `interrupt` pendente. Essa separação mantém a
+revisão e a retomada intactas. A exclusão usa uma transação que remove checkpoints,
+escritas pendentes e nome; uma falha desfaz toda a operação. O acesso às tabelas
+`checkpoints`/`writes` corresponde à versão fixada de `SqliteSaver` (3.2).
+
+O menu é o `st.menu_button` nativo; um componente v2 pequeno encaminha o clique
+direito e `Shift+F10` para ele, pelas classes `st-key-*` documentadas pelo Streamlit.
+Os diálogos são nativos (`st.dialog`) e os títulos não são interpolados em JavaScript.
 
 Não há autenticação: o histórico é compartilhado entre acessos a esta instalação
 local. Os IDs identificam estados e não são senhas. Uso público com múltiplos
@@ -211,6 +239,9 @@ Os testes verificam a soma dos minutos em todo o intervalo permitido, perguntas,
 validação contextual, regeneração, aprovação sem nova chamada, falhas recuperáveis,
 continuação sem modificar a origem, histórico, checkpoints antigos e recuperação
 em outro processo Python. `Streamlit AppTest` verifica os formulários e a navegação.
+Também verificam renomeação durante as diferentes pausas, preservação do nome,
+cancelamento, exclusão confirmada, isolamento das sessões e reversão da transação
+se houver uma falha durante a exclusão. O clique direito é verificado no navegador.
 A integração Gemini é simulada na suíte, sem depender de rede ou credenciais.
 Uma verificação real usa a API da conta e é separada dos testes automatizados.
 
@@ -220,4 +251,7 @@ Uma verificação real usa a API da conta e é separada dos testes automatizados
 - [LangGraph: persistência](https://docs.langchain.com/oss/python/langgraph/persistence)
 - [LangChain: Gemini e saída estruturada](https://docs.langchain.com/oss/python/integrations/chat/google_generative_ai)
 - [Streamlit: formulários](https://docs.streamlit.io/develop/concepts/architecture/forms)
+- [Streamlit: menus](https://docs.streamlit.io/develop/api-reference/widgets/st.menu_button)
+- [Streamlit: diálogos](https://docs.streamlit.io/develop/api-reference/execution-flow/st.dialog)
+- [Streamlit: componentes v2](https://docs.streamlit.io/develop/api-reference/custom-components/st.components.v2.component)
 - [LangSmith: observabilidade](https://docs.langchain.com/langsmith/observability)

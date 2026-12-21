@@ -1,8 +1,9 @@
 """LangGraph: geração, esclarecimento, cálculo e revisão, com checkpoints SQLite."""
 
 import re
+import sqlite3
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -195,18 +196,77 @@ def abrir_grafo(banco: str | Path, gerador: Gerador | None = None) -> Iterator:
         yield construir_grafo(checkpointer, gerador)
 
 
+def _tem_nomes(conexao: sqlite3.Connection) -> bool:
+    return (
+        conexao.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'nomes_planejamentos'"
+        ).fetchone()
+        is not None
+    )
+
+
+def _nomes_personalizados(banco: str | Path) -> dict[str, str]:
+    with closing(sqlite3.connect(str(banco))) as conexao:
+        if not _tem_nomes(conexao):
+            return {}
+        return dict(conexao.execute("SELECT thread_id, titulo FROM nomes_planejamentos"))
+
+
+def _com_nome_personalizado(banco: str | Path, estado: StateSnapshot) -> StateSnapshot:
+    identificador = estado.config["configurable"]["thread_id"]
+    titulo = _nomes_personalizados(banco).get(identificador)
+    if titulo:
+        return estado._replace(values=estado.values | {"titulo": titulo})
+    return estado
+
+
 def consultar_plano(banco: str | Path, identificador: str) -> StateSnapshot:
     with abrir_grafo(banco) as grafo:
         estado = grafo.get_state(configuracao(identificador))
     if not estado.values:
         raise ValueError("Planejamento não encontrado. Escolha outro no histórico lateral.")
-    return estado
+    return _com_nome_personalizado(banco, estado)
+
+
+def renomear_plano(banco: str | Path, identificador: str, titulo: str) -> None:
+    if not isinstance(titulo, str) or not titulo.strip():
+        raise ValueError("Informe um nome para o planejamento.")
+    titulo = " ".join(titulo.split())
+    if len(titulo) > 60:
+        raise ValueError("Use até 60 caracteres para o nome do planejamento.")
+    consultar_plano(banco, identificador)
+    # O nome é um dado do histórico, não uma etapa da execução do grafo.
+    # update_state aqui apagaria o interrupt pendente e impediria a revisão.
+    with closing(sqlite3.connect(str(banco))) as conexao, conexao:
+        conexao.execute(
+            "CREATE TABLE IF NOT EXISTS nomes_planejamentos "
+            "(thread_id TEXT PRIMARY KEY, titulo TEXT NOT NULL)"
+        )
+        conexao.execute(
+            "INSERT INTO nomes_planejamentos (thread_id, titulo) VALUES (?, ?) "
+            "ON CONFLICT(thread_id) DO UPDATE SET titulo = excluded.titulo",
+            (identificador, titulo),
+        )
+
+
+def excluir_plano(banco: str | Path, identificador: str, *, confirmado: bool = False) -> None:
+    if confirmado is not True:
+        raise ValueError("Confirme a exclusão: esta ação é irreversível.")
+    consultar_plano(banco, identificador)
+    with closing(sqlite3.connect(str(banco))) as conexao, conexao:
+        # Mesmas tabelas de SqliteSaver.delete_thread (versão fixada 3.2).
+        # Uma única transação inclui o nome; qualquer falha desfaz TODA a exclusão.
+        conexao.execute("DELETE FROM writes WHERE thread_id = ?", (identificador,))
+        conexao.execute("DELETE FROM checkpoints WHERE thread_id = ?", (identificador,))
+        if _tem_nomes(conexao):
+            conexao.execute("DELETE FROM nomes_planejamentos WHERE thread_id = ?", (identificador,))
 
 
 def listar_planos(banco: str | Path) -> list[dict]:
     """Lê o checkpoint mais recente por thread pela API pública, sem novo cadastro."""
     if not Path(banco).exists():
         return []
+    nomes = _nomes_personalizados(banco)
     planos, vistos = [], set()
     with SqliteSaver.from_conn_string(str(banco)) as checkpointer:
         for item in checkpointer.list(None):
@@ -229,7 +289,7 @@ def listar_planos(banco: str | Path) -> list[dict]:
             planos.append(
                 {
                     "id": identificador,
-                    "titulo": valores.get("titulo") or valores["materia"][:60],
+                    "titulo": nomes.get(identificador) or valores.get("titulo") or valores["materia"][:60],
                     "materia": valores["materia"],
                     "fase": fase,
                     "criado_em": valores.get("criado_em", ""),
@@ -270,7 +330,7 @@ def iniciar_plano(
     with abrir_grafo(banco, gerador) as grafo:
         existente = grafo.get_state(config)
         if existente.values:
-            return existente
+            return _com_nome_personalizado(banco, existente)
         grafo.invoke(
             {
                 "materia": materia,
@@ -292,7 +352,7 @@ def iniciar_plano(
             },
             config,
         )
-        return grafo.get_state(config)
+        return _com_nome_personalizado(banco, grafo.get_state(config))
 
 
 def enviar_revisao(
@@ -314,7 +374,7 @@ def enviar_revisao(
             raise ValueError("Planejamento não encontrado.")
         if atual.values.get("aprovado"):
             if acao == "aprovar":
-                return atual
+                return _com_nome_personalizado(banco, atual)
             raise ValueError("Este planejamento já foi aprovado. Continue em uma nova sessão.")
         if atual.next != ("revisar_plano",) or not any(t.interrupts for t in atual.tasks):
             raise ValueError("Este planejamento ainda não está aguardando revisão.")
@@ -329,12 +389,12 @@ def enviar_revisao(
             }
             dados = _ajuste(atual.values, {k: v for k, v in valores.items() if v is not None})
             if dados == _parametros(atual.values):
-                return atual
+                return _com_nome_personalizado(banco, atual)
             decisao |= dados
         elif acao != "aprovar":
             raise ValueError("Escolha aprovar ou ajustar.")
         grafo.invoke(Command(resume=decisao), config)
-        return grafo.get_state(config)
+        return _com_nome_personalizado(banco, grafo.get_state(config))
 
 
 def responder_esclarecimento(
@@ -366,7 +426,7 @@ def responder_esclarecimento(
         if permitir_suposicoes and atual.values["avaliacao"] == "invalido" and not mudou and not novas:
             raise ValueError("Explique primeiro o que deseja estudar nesse assunto.")
         grafo.invoke(Command(resume=dados | {"respostas": novas}), config)
-        return grafo.get_state(config)
+        return _com_nome_personalizado(banco, grafo.get_state(config))
 
 
 def tentar_geracao_novamente(
@@ -378,4 +438,4 @@ def tentar_geracao_novamente(
         if not atual.values or atual.next != ("gerar_atividades",):
             raise ValueError("Este planejamento não possui uma geração pendente.")
         grafo.invoke(None, config)
-        return grafo.get_state(config)
+        return _com_nome_personalizado(banco, grafo.get_state(config))

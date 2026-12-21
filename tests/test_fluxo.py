@@ -323,3 +323,124 @@ def test_planos_isolados_e_estado_final_salvo(banco):
     assert consultar_plano(banco, segundo).values["minutos"] == 60
     with abrir_grafo(banco) as grafo:
         assert grafo.get_state(configuracao(primeiro)).values["fase"] == "revisao"
+
+
+@pytest.mark.parametrize("fase", ["revisao", "aprovado", "esclarecimento", "gerando"])
+def test_renomear_preserva_checkpoint_e_nao_dispara_ia(banco, fase):
+    from fluxo import renomear_plano
+
+    codigo = novo_identificador()
+    if fase == "gerando":
+
+        def falhar(*args):
+            raise ErroIA("Falha simulada")
+
+        with pytest.raises(ErroIA):
+            iniciar_plano(banco, codigo, ASSUNTO, 60, gerador=falhar)
+    else:
+        iniciar_plano(banco, codigo, "Estatística" if fase == "esclarecimento" else ASSUNTO, 60)
+        if fase == "aprovado":
+            enviar_revisao(banco, codigo, "aprovar")
+    antes = consultar_plano(banco, codigo)
+    renomear_plano(banco, codigo, "  Meu estudo   de hoje  ")
+    depois = consultar_plano(banco, codigo)
+    assert depois.values == antes.values | {"titulo": "Meu estudo de hoje"}
+    assert depois.config == antes.config
+    assert depois.next == antes.next and depois.tasks == antes.tasks
+    assert listar_planos(banco)[0]["titulo"] == "Meu estudo de hoje"
+    if fase == "revisao":
+        revisado = enviar_revisao(banco, codigo, "ajustar", 20, "emergencia")
+        assert revisado.values["titulo"] == "Meu estudo de hoje"
+        assert enviar_revisao(banco, codigo, "aprovar").values["aprovado"]
+    elif fase == "gerando":
+        assert tentar_geracao_novamente(banco, codigo).values["titulo"] == "Meu estudo de hoje"
+    elif fase == "esclarecimento":
+        pronto = responder_esclarecimento(
+            banco, codigo, {}, materia="Estatística", nivel="basico", detalhes="Estudar média e variância"
+        )
+        assert pronto.values["titulo"] == "Meu estudo de hoje"
+        assert pronto.next == ("revisar_plano",)
+
+
+@pytest.mark.parametrize("titulo", [None, "", "  ", "a" * 61])
+def test_nome_invalido_preserva_planejamento(banco, titulo):
+    from fluxo import renomear_plano
+
+    codigo = novo_identificador()
+    antes = iniciar_plano(banco, codigo, ASSUNTO, 60)
+    with pytest.raises(ValueError):
+        renomear_plano(banco, codigo, titulo)
+    assert consultar_plano(banco, codigo).values == antes.values
+
+
+def test_exclusao_exige_confirmacao_e_remove_todos_os_registros_do_alvo(banco):
+    import sqlite3
+
+    from fluxo import excluir_plano, renomear_plano
+
+    alvo, outro = novo_identificador(), novo_identificador()
+    iniciar_plano(banco, alvo, ASSUNTO, 60)
+    iniciar_plano(banco, outro, "Prática de piano", 60)
+    renomear_plano(banco, alvo, "Sessão a excluir")
+    antes = consultar_plano(banco, alvo)
+    for confirmar in (False, None, "sim", 1):
+        with pytest.raises(ValueError, match="irreversível"):
+            excluir_plano(banco, alvo, confirmado=confirmar)
+    assert consultar_plano(banco, alvo).values == antes.values
+    excluir_plano(banco, alvo, confirmado=True)
+    assert [p["id"] for p in listar_planos(banco)] == [outro]
+    with pytest.raises(ValueError, match="não encontrado"):
+        consultar_plano(banco, alvo)
+    with sqlite3.connect(banco) as conexao:
+        for tabela in ("checkpoints", "writes", "nomes_planejamentos"):
+            assert (
+                conexao.execute(f"SELECT COUNT(*) FROM {tabela} WHERE thread_id = ?", (alvo,)).fetchone()[0]
+                == 0
+            )
+    assert consultar_plano(banco, outro).values["materia"] == "Prática de piano"
+
+
+@pytest.mark.parametrize("assunto,aprovar", [("Estatística", False), (ASSUNTO, True)])
+def test_exclui_aguardando_perguntas_ou_ja_aprovado(banco, assunto, aprovar):
+    from fluxo import excluir_plano
+
+    codigo = novo_identificador()
+    iniciar_plano(banco, codigo, assunto, 60)
+    if aprovar:
+        enviar_revisao(banco, codigo, "aprovar")
+    excluir_plano(banco, codigo, confirmado=True)
+    assert listar_planos(banco) == []
+
+
+def test_excluir_origem_preserva_continuacao_e_contexto_copiado(banco):
+    from fluxo import excluir_plano, renomear_plano
+
+    pai, filho = novo_identificador(), novo_identificador()
+    iniciar_plano(banco, pai, ASSUNTO, 60)
+    renomear_plano(banco, pai, "Primeira sessão de Rust")
+    filho_antes = iniciar_plano(banco, filho, "Lifetimes em Rust", 60, plano_origem=pai)
+    assert filho_antes.values["contexto_anterior"]["titulo"] == "Primeira sessão de Rust"
+    excluir_plano(banco, pai, confirmado=True)
+    assert consultar_plano(banco, filho).values == filho_antes.values
+    assert enviar_revisao(banco, filho, "aprovar").values["aprovado"]
+
+
+def test_exclusao_atomica_desfaz_tudo_se_o_banco_falhar(banco):
+    import sqlite3
+
+    from fluxo import excluir_plano, renomear_plano
+
+    codigo = novo_identificador()
+    iniciar_plano(banco, codigo, ASSUNTO, 60)
+    renomear_plano(banco, codigo, "Sessão preservada")
+    antes = consultar_plano(banco, codigo)
+    with sqlite3.connect(banco) as conexao:
+        conexao.execute(
+            "CREATE TRIGGER simular_falha BEFORE DELETE ON nomes_planejamentos "
+            "BEGIN SELECT RAISE(ABORT, 'Falha simulada'); END;"
+        )
+    with pytest.raises(sqlite3.IntegrityError):
+        excluir_plano(banco, codigo, confirmado=True)
+    depois = consultar_plano(banco, codigo)
+    assert depois.values == antes.values and depois.tasks == antes.tasks
+    assert enviar_revisao(banco, codigo, "aprovar").values["aprovado"]

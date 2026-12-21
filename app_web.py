@@ -11,13 +11,16 @@ from dotenv import load_dotenv
 from fluxo import (
     consultar_plano,
     enviar_revisao,
+    excluir_plano,
     iniciar_plano,
     listar_planos,
     novo_identificador,
+    renomear_plano,
     responder_esclarecimento,
     tentar_geracao_novamente,
 )
 from ia import ErroIA
+from menu_historico import ativar_menu_contextual
 from regras import BLOCOS, MODOS, NIVEIS, PERCENTUAIS, ROTULOS, validar_contexto, validar_entrada
 
 BASE = Path(__file__).resolve().parent
@@ -61,6 +64,7 @@ ERROS = (ValueError, ErroIA, sqlite3.Error)
 
 def abrir_na_tela(identificador: str) -> None:
     st.session_state["plano_ativo"] = identificador
+    st.session_state.pop("continuar_de", None)
     st.query_params["plano"] = identificador
 
 
@@ -79,6 +83,78 @@ def mensagem_erro(erro: Exception) -> str:
     if isinstance(erro, sqlite3.Error):
         return "Não foi possível acessar o arquivo de planejamentos. Confira o caminho e as permissões."
     return str(erro)
+
+
+def limpar_acao_planejamento() -> None:
+    st.session_state.pop("acao_planejamento", None)
+
+
+def fechar_dialogo() -> None:
+    limpar_acao_planejamento()
+    st.rerun()
+
+
+@st.dialog("Renomear planejamento", on_dismiss=limpar_acao_planejamento)
+def dialogo_renomear(identificador: str) -> None:
+    try:
+        estado = consultar_plano(BANCO, identificador).values
+    except ERROS as erro:
+        st.error(mensagem_erro(erro))
+        if st.button("Fechar", key="fechar_nome"):
+            fechar_dialogo()
+        return
+    st.caption("Escolha um nome para encontrar esta sessão no histórico.")
+    with st.form(f"renomear_{identificador}"):
+        titulo = st.text_input(
+            "Nome do planejamento",
+            value=estado.get("titulo") or estado["materia"][:60],
+            max_chars=60,
+            key=f"nome_{identificador}",
+        )
+        salvar = st.form_submit_button("Salvar nome", type="primary", width="stretch")
+    if salvar:
+        try:
+            renomear_plano(BANCO, identificador, titulo)
+        except ERROS as erro:
+            st.error(mensagem_erro(erro))
+        else:
+            st.session_state["sucesso_operacao"] = "Nome do planejamento atualizado."
+            fechar_dialogo()
+    if st.button("Cancelar", key="cancelar_nome", width="stretch"):
+        fechar_dialogo()
+
+
+@st.dialog("Excluir planejamento", on_dismiss=limpar_acao_planejamento)
+def dialogo_excluir(identificador: str) -> None:
+    try:
+        estado = consultar_plano(BANCO, identificador).values
+    except ERROS as erro:
+        st.error(mensagem_erro(erro))
+        if st.button("Fechar", key="fechar_exclusao"):
+            fechar_dialogo()
+        return
+    st.write("Deseja excluir este planejamento?")
+    st.write(estado.get("titulo") or estado["materia"][:60])
+    st.error("Esta ação é irreversível. O planejamento e todas as suas revisões salvas serão excluídos.")
+    st.caption("Outras sessões criadas a partir dele serão mantidas, com o contexto que já foi copiado.")
+    cancelar, confirmar = st.columns(2)
+    with cancelar:
+        if st.button("Cancelar", key="cancelar_exclusao", width="stretch"):
+            fechar_dialogo()
+    with confirmar:
+        if st.button("Excluir definitivamente", key="confirmar_exclusao", type="primary", width="stretch"):
+            try:
+                excluir_plano(BANCO, identificador, confirmado=True)
+            except ERROS as erro:
+                st.error(mensagem_erro(erro))
+            else:
+                if identificador in (
+                    st.session_state.get("plano_ativo"),
+                    st.session_state.get("continuar_de"),
+                ):
+                    voltar_ao_inicio()
+                st.session_state["sucesso_operacao"] = "Planejamento excluído."
+                fechar_dialogo()
 
 
 def executar_operacao(operacao, mensagem: str) -> None:
@@ -326,6 +402,7 @@ with st.sidebar:
     st.divider()
     st.subheader("Planejamentos anteriores", anchor=False)
     busca = st.text_input("Buscar planejamento", placeholder="Busque por assunto ou título", key="busca")
+    historico = []
     try:
         historico = listar_planos(BANCO)
         encontrados = [
@@ -349,17 +426,31 @@ with st.sidebar:
         }
         with st.container(height=350 if len(encontrados) > 5 else "content", border=False):
             for plano in encontrados:
-                if st.button(
-                    plano["titulo"],
-                    key=f"historico_{plano['id']}",
-                    width="stretch",
-                    icon=icones.get(plano["fase"], ":material/description:"),
-                    type="primary" if plano["id"] == st.session_state.get("plano_ativo") else "secondary",
-                    help=f"{rotulos.get(plano['fase'], 'Salvo')} · {plano['criado_em'][:10]} · {plano['materia']}",
-                ):
-                    abrir_na_tela(plano["id"])
-                    st.rerun()
-        st.caption("Salvos neste computador. Você pode voltar pelo nome, sem guardar códigos.")
+                with st.container(horizontal=True, wrap=False, gap="small", vertical_alignment="center"):
+                    if st.button(
+                        plano["titulo"],
+                        key=f"historico_{plano['id']}",
+                        width="stretch",
+                        wrap=False,
+                        icon=icones.get(plano["fase"], ":material/description:"),
+                        type="primary" if plano["id"] == st.session_state.get("plano_ativo") else "secondary",
+                        help=f"{rotulos.get(plano['fase'], 'Salvo')} · {plano['criado_em'][:10]} · {plano['materia']}",
+                    ):
+                        abrir_na_tela(plano["id"])
+                        st.rerun()
+                    acao = st.menu_button(
+                        "⋯",
+                        ["renomear", "excluir"],
+                        key=f"acoes_{plano['id']}",
+                        type="tertiary",
+                        help=f"Opções de {plano['titulo']}",
+                        width="content",
+                        format_func={"renomear": "Renomear", "excluir": "Excluir"}.get,
+                    )
+                    if acao:
+                        st.session_state["acao_planejamento"] = {"acao": acao, "id": plano["id"]}
+        ativar_menu_contextual([p["id"] for p in encontrados])
+        st.caption("Clique com o botão direito ou em ⋯ para renomear ou excluir. Salvos neste computador.")
     except sqlite3.Error as erro:
         st.error(mensagem_erro(erro))
     with st.expander("Sobre o projeto"):
@@ -369,6 +460,9 @@ with st.sidebar:
 aviso = st.session_state.pop("erro_operacao", None)
 if aviso:
     st.error(aviso)
+sucesso = st.session_state.pop("sucesso_operacao", None)
+if sucesso:
+    st.success(sucesso)
 identificador = st.session_state.get("plano_ativo")
 
 if not identificador:
@@ -478,9 +572,12 @@ else:
     else:
         st.caption(f"Sugestões do Gemini · {estado.get('modelo', 'geração pendente')}")
     if estado.get("plano_origem"):
-        if st.button("Ver sessão de origem", key="ver_origem", icon=":material/history:"):
-            abrir_na_tela(estado["plano_origem"])
-            st.rerun()
+        if any(p["id"] == estado["plano_origem"] for p in historico):
+            if st.button("Ver sessão de origem", key="ver_origem", icon=":material/history:"):
+                abrir_na_tela(estado["plano_origem"])
+                st.rerun()
+        else:
+            st.caption("A sessão de origem foi excluída. O contexto usado neste planejamento foi preservado.")
     if snapshot.next == ("gerar_atividades",):
         st.warning("A geração está pendente. Seus dados estão salvos no histórico lateral.")
         if estado.get("proposta_anterior"):
@@ -500,3 +597,10 @@ st.markdown(
     "Planejamento com revisão humana e espaço para mudanças.</div>",
     unsafe_allow_html=True,
 )
+
+acao_pendente = st.session_state.get("acao_planejamento")
+if acao_pendente:
+    if acao_pendente["acao"] == "renomear":
+        dialogo_renomear(acao_pendente["id"])
+    elif acao_pendente["acao"] == "excluir":
+        dialogo_excluir(acao_pendente["id"])
