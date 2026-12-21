@@ -1,7 +1,7 @@
 [project]
-name = "telp-plano-b"
-version = "1.0.0"
-description = "Planejador local com revisão humana e checkpoints LangGraph"
+name = "esquematiza"
+version = "2.0.0"
+description = "Planejador contextual com revisão humana e continuidade em LangGraph"
 requires-python = ">=3.12"
 
 [tool.pytest.ini_options]

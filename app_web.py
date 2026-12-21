@@ -1,7 +1,8 @@
-"""Interface local. Execute: streamlit run app_web.py"""
+"""Esquematiza: interface local. Execute ./iniciar.sh."""
 
 import os
 import sqlite3
+import unicodedata
 from pathlib import Path
 
 import streamlit as st
@@ -11,11 +12,13 @@ from fluxo import (
     consultar_plano,
     enviar_revisao,
     iniciar_plano,
+    listar_planos,
     novo_identificador,
+    responder_esclarecimento,
     tentar_geracao_novamente,
 )
 from ia import ErroIA
-from regras import BLOCOS, MODOS, PERCENTUAIS, ROTULOS, validar_entrada
+from regras import BLOCOS, MODOS, NIVEIS, PERCENTUAIS, ROTULOS, validar_contexto, validar_entrada
 
 BASE = Path(__file__).resolve().parent
 load_dotenv(BASE / ".env")
@@ -23,7 +26,7 @@ BANCO = Path(os.getenv("PLANO_B_DB", str(BASE / "dados" / "planejamentos.sqlite"
 if not BANCO.is_absolute():
     BANCO = BASE / BANCO
 
-st.set_page_config(page_title="Plano B · Estude com espaço para mudar", page_icon="🌿", layout="wide")
+st.set_page_config(page_title="Esquematiza · Seu próximo passo no estudo", page_icon="🌿", layout="wide")
 st.markdown(
     """<style>
     .stApp { background: #f6f7f2; }
@@ -33,8 +36,8 @@ st.markdown(
     h1.hero-title { font-family: Georgia, serif !important; font-size: clamp(2.6rem, 5vw, 4.2rem);
       line-height: 1.08; font-weight: 400; margin: .7rem 0 1.2rem; }
     .eyebrow { color: #426751; letter-spacing: .16em; font-size: .72rem; font-weight: 700; }
-    .hero-subtitle { color: #5b6c5e; font-size: 1.05rem; max-width: 610px; margin-bottom: 2rem; }
-    .brand { font-family: Georgia, serif; font-size: 2rem; color: #183e31; padding: .4rem 0; }
+    .hero-subtitle { color: #5b6c5e; font-size: 1.05rem; max-width: 650px; margin-bottom: 2rem; }
+    .brand { font-family: Georgia, serif; font-size: 1.8rem; color: #183e31; padding: .4rem 0; }
     .brand small { font-family: sans-serif; font-size: .65rem; letter-spacing: .12em;
       display: block; color: #657462; margin-top: .3rem; }
     .steps { display:flex; gap: .5rem; margin: .8rem 0 1.4rem; flex-wrap:wrap; }
@@ -53,28 +56,44 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+ERROS = (ValueError, ErroIA, sqlite3.Error)
+
 
 def abrir_na_tela(identificador: str) -> None:
     st.session_state["plano_ativo"] = identificador
     st.query_params["plano"] = identificador
 
 
-def voltar_ao_inicio() -> None:
+def normalizar_busca(texto: str) -> str:
+    return "".join(c for c in unicodedata.normalize("NFD", texto.casefold()) if not unicodedata.combining(c))
+
+
+def voltar_ao_inicio(continuar_de: str | None = None) -> None:
     st.session_state.pop("plano_ativo", None)
     st.query_params.pop("plano", None)
+    st.session_state["continuar_de"] = continuar_de
+    st.session_state["nova_versao"] = st.session_state.get("nova_versao", 0) + 1
 
 
-def mostrar_erro(erro: Exception) -> None:
+def mensagem_erro(erro: Exception) -> str:
     if isinstance(erro, sqlite3.Error):
-        st.error("Não foi possível acessar o arquivo de planejamentos. Confira o caminho e as permissões.")
-    else:
-        st.error(str(erro))
+        return "Não foi possível acessar o arquivo de planejamentos. Confira o caminho e as permissões."
+    return str(erro)
 
 
-def mostrar_etapas(aprovado: bool = False, gerado: bool = False) -> None:
+def executar_operacao(operacao, mensagem: str) -> None:
+    try:
+        with st.spinner(mensagem):
+            operacao()
+    except ERROS as erro:
+        st.session_state["erro_operacao"] = mensagem_erro(erro)
+    st.rerun()
+
+
+def mostrar_etapas(aprovado: bool = False, gerado: bool = False, esclarecendo: bool = False) -> None:
     fases = [
-        ("01 · Planejar", "done" if gerado else "active"),
-        ("02 · Revisar", "done" if aprovado else "active" if gerado else ""),
+        ("01 · Planejar", "done" if gerado or esclarecendo else "active"),
+        ("02 · Revisar", "done" if aprovado else "active" if gerado or esclarecendo else ""),
         ("03 · Concluir", "active" if aprovado else ""),
     ]
     st.markdown(
@@ -85,234 +104,399 @@ def mostrar_etapas(aprovado: bool = False, gerado: bool = False) -> None:
     )
 
 
-if "plano_ativo" not in st.session_state and st.query_params.get("plano"):
-    st.session_state["plano_ativo"] = st.query_params["plano"]
-
-with st.sidebar:
-    st.markdown(
-        '<div class="brand">plano b<span style="color:#839d64">.</span>'
-        "<small>ESPAÇO PARA RECOMEÇAR</small></div>",
-        unsafe_allow_html=True,
+def formulario_contexto(estado: dict, chave: str) -> tuple[str, str, str]:
+    materia = st.text_input(
+        "O que você vai estudar?",
+        value=estado.get("materia", ""),
+        placeholder="Ex.: intervalos de confiança para médias",
+        max_chars=160,
+        key=f"materia_{chave}",
+        help="Seja específico: diga o tópico, a habilidade ou a dúvida que deseja trabalhar.",
     )
-    st.divider()
-    if st.button("Novo planejamento", key="novo", width="stretch", icon=":material/add:"):
-        voltar_ao_inicio()
-        st.rerun()
-    st.caption("ATIVIDADES PARA NOVAS SESSÕES")
-    origem = st.radio(
-        "Origem das sugestões",
-        ["demo", "gemini"],
-        index=1 if os.getenv("PLANO_B_ORIGEM", "demo") == "gemini" else 0,
-        format_func=lambda valor: "Demonstração · sem API" if valor == "demo" else "Gemini · IA real",
-        key="origem",
-        label_visibility="collapsed",
+    nivel = st.selectbox(
+        "Quanto você já sabe sobre o assunto?",
+        list(NIVEIS),
+        index=list(NIVEIS).index(estado.get("nivel", "inicial")),
+        format_func=NIVEIS.get,
+        key=f"nivel_{chave}",
     )
-    st.caption("A origem de uma sessão salva é preservada ao continuar.")
-    st.divider()
-    st.subheader("Continuar de onde parou", anchor=False)
-    with st.form("abrir_plano"):
-        codigo = st.text_input("Código do planejamento", placeholder="pb-012345abcdef", key="codigo")
-        if st.form_submit_button("Abrir planejamento", width="stretch"):
-            try:
-                codigo = codigo.strip().lower()
-                consultar_plano(BANCO, codigo)
-                abrir_na_tela(codigo)
-                st.rerun()
-            except (ValueError, sqlite3.Error) as erro:
-                mostrar_erro(erro)
-    with st.expander("Sobre o projeto"):
-        st.write("Planejamento com revisão humana, controle de fluxo e retomada de estado.")
-        st.caption("TELP · LangGraph + Python + Streamlit. Os planos ficam neste computador.")
-
-identificador = st.session_state.get("plano_ativo")
-
-if not identificador:
-    st.markdown(
-        '<div class="eyebrow">ESTUDO POSSÍVEL, MESMO COM IMPREVISTOS</div>'
-        '<h1 class="hero-title">Seu tempo mudou.<br>O plano acompanha.</h1>'
-        '<p class="hero-subtitle">Organize uma sessão de estudo, revise a proposta '
-        "e ajuste o caminho quando a rotina pedir um plano B.</p>",
-        unsafe_allow_html=True,
+    detalhes = st.text_area(
+        "Objetivo e detalhes do estudo",
+        value=estado.get("detalhes", ""),
+        max_chars=2000,
+        placeholder="O que já sabe? O que quer aprender hoje? Há um autor, material ou exercício específico?",
+        key=f"detalhes_{chave}",
+        height=125,
+        help="Quanto mais específico for o contexto, mais direcionada poderá ser a proposta. Campo opcional.",
     )
-    mostrar_etapas()
-    esquerda, direita = st.columns([1.35, 1], gap="large")
-    with esquerda:
-        st.subheader("Comece pelo que cabe hoje", anchor=False)
-        if origem == "demo":
-            st.info("Modo demonstração: atividades predefinidas, sem chamada à IA.", icon=":material/info:")
-        sem_chave = origem == "gemini" and not os.getenv("GOOGLE_API_KEY", "").strip()
-        if sem_chave:
-            st.warning("Para usar IA real, configure GOOGLE_API_KEY no arquivo .env e reinicie a aplicação.")
-        with st.form("criar_plano"):
-            materia = st.text_input(
-                "O que você vai estudar?", placeholder="Ex.: ownership em Rust", max_chars=160, key="materia"
-            )
-            minutos = st.number_input(
-                "Tempo disponível (min)", min_value=1, max_value=1440, value=120, step=1, key="minutos"
-            )
-            modo = st.selectbox("Como você quer começar?", list(MODOS), format_func=MODOS.get, key="modo")
-            criar = st.form_submit_button(
-                "Gerar planejamento", type="primary", width="stretch", disabled=sem_chave
-            )
-        if criar:
-            try:
-                validar_entrada(materia, minutos, modo)
-                identificador = novo_identificador()
-                abrir_na_tela(identificador)
-                with st.spinner("Preparando suas atividades…"):
-                    iniciar_plano(BANCO, identificador, materia, minutos, modo, origem)
-            except (ValueError, ErroIA, sqlite3.Error) as erro:
-                if identificador:
-                    st.session_state["erro_operacao"] = (
-                        str(erro)
-                        if not isinstance(erro, sqlite3.Error)
-                        else "Falha ao salvar o planejamento. Confira o acesso ao banco."
-                    )
-                else:
-                    mostrar_erro(erro)
-            if identificador:
-                st.rerun()
-    with direita:
-        st.markdown(
-            '<div class="note-card"><div class="eyebrow">UMA SESSÃO, TRÊS MOMENTOS</div>'
-            '<p><span class="note-number">01</span><br><b>Entender</b><br>Uma base para o assunto.</p>'
-            '<p><span class="note-number">02</span><br><b>Experimentar</b><br>Aprender fazendo.</p>'
-            '<p><span class="note-number">03</span><br><b>Consolidar</b><br>Relembrar sem consultar.</p>'
-            "</div>",
-            unsafe_allow_html=True,
-        )
-        st.caption(
-            "Surgiu um imprevisto? O modo emergência reserva uma proporção maior para a prática. "
-            "Você revisa tudo antes de aprovar."
-        )
-else:
-    aviso = st.session_state.pop("erro_operacao", None)
-    if aviso:
-        st.error(aviso)
-    try:
-        snapshot = consultar_plano(BANCO, identificador)
-    except (ValueError, sqlite3.Error) as erro:
-        mostrar_erro(erro)
-        if st.button("Voltar ao início", key="voltar_erro"):
-            voltar_ao_inicio()
-            st.rerun()
-        st.stop()
-    estado = snapshot.values
-    st.markdown('<div class="eyebrow">SUA SESSÃO DE ESTUDO</div>', unsafe_allow_html=True)
-    st.title(estado["materia"], anchor=False)
-    st.caption("Guarde este código ou o endereço da página para continuar depois.")
-    st.code(identificador, language=None)
+    return materia, nivel, detalhes
 
-    if "plano" not in estado:
-        st.warning("A geração das atividades está pendente. Seus dados de entrada foram salvos.")
-        st.caption(
-            "Corrija a configuração da IA e tente novamente, ou inicie outro planejamento em demonstração."
-        )
-        if st.button("Tentar gerar novamente", key="tentar", type="primary"):
-            try:
-                with st.spinner("Tentando novamente…"):
-                    tentar_geracao_novamente(BANCO, identificador)
-                st.rerun()
-            except (ValueError, ErroIA, sqlite3.Error) as erro:
-                mostrar_erro(erro)
-        st.stop()
 
-    aprovado = estado["aprovado"]
-    mostrar_etapas(aprovado, gerado=True)
-    if estado["origem"] == "demo":
-        st.info("Demonstração · as atividades abaixo são predefinidas. Nenhuma IA foi chamada.")
+def mostrar_esclarecimento(estado: dict, identificador: str) -> None:
+    mostrar_etapas(esclarecendo=True)
+    invalido = estado["avaliacao"] == "invalido"
+    if invalido:
+        st.error(estado["mensagem"])
     else:
-        st.caption(f"Atividades sugeridas pelo Gemini · {estado['modelo']}")
+        st.info(estado["mensagem"])
+    st.subheader("Vamos definir o foco", anchor=False)
+    st.caption(
+        "Você pode corrigir o assunto ou explicar sua intenção. Um tema incomum também pode ser válido."
+    )
+    rodada = estado.get("rodadas_esclarecimento", 0)
+    chave = f"esclarecer_{identificador}_{estado.get('revisoes', 0)}_{rodada}"
+    with st.form(chave):
+        materia, nivel, detalhes = formulario_contexto(estado, chave)
+        respostas = {
+            pergunta: st.text_area(pergunta, max_chars=1000, key=f"resposta_{chave}_{i}")
+            for i, pergunta in enumerate(estado.get("perguntas", []))
+        }
+        responder = st.form_submit_button("Atualizar contexto e gerar", type="primary", width="stretch")
+        supor = False
+        if not invalido:
+            supor = st.form_submit_button("Gerar com o contexto atual", width="stretch")
+            st.caption("Se preferir seguir sem responder, as suposições adotadas aparecerão no roteiro.")
+    if responder or supor:
+        executar_operacao(
+            lambda: responder_esclarecimento(
+                BANCO,
+                identificador,
+                respostas,
+                materia=materia,
+                nivel=nivel,
+                detalhes=detalhes,
+                permitir_suposicoes=supor,
+            ),
+            "Preparando uma proposta com seu contexto…",
+        )
 
-    colunas = st.columns(3)
+
+def mostrar_proposta(estado: dict, identificador: str) -> None:
+    aprovado = estado.get("aprovado", False)
+    mostrar_etapas(aprovado, gerado=True)
+    pesos = estado.get("percentuais", PERCENTUAIS[estado["modo"]])
     anterior = estado.get("plano_anterior")
-    for coluna, bloco in zip(colunas, BLOCOS, strict=True):
+    for coluna, bloco in zip(st.columns(3), BLOCOS, strict=True):
         valor = estado["plano"][bloco]
         with coluna, st.container(border=True):
-            delta = f"{valor - anterior[bloco]:+d} min" if anterior else None
-            st.metric(ROTULOS[bloco], f"{valor} min", delta=delta, delta_color="off")
-            st.caption(
-                f"{estado.get('percentuais', PERCENTUAIS[estado['modo']])[bloco]}% do tempo · "
-                + ("sem tempo reservado" if valor == 0 else "tempo reservado")
+            st.metric(
+                ROTULOS[bloco],
+                f"{valor} min",
+                delta=f"{valor - anterior[bloco]:+d} min" if anterior else None,
+                delta_color="off",
             )
+            st.caption(f"{pesos[bloco]}% do tempo" + (" · sem tempo reservado" if valor == 0 else ""))
     st.caption(
         f"Total: {sum(estado['plano'].values())} minutos · Modo {MODOS[estado['modo']]} · "
-        f"{estado['revisoes']} alteração(ões)"
+        f"{NIVEIS[estado.get('nivel', 'inicial')].split(' · ')[0]} · {estado.get('revisoes', 0)} alteração(ões)"
     )
-
+    if estado.get("justificativa"):
+        st.info(estado["justificativa"], icon=":material/tune:")
     esquerda, direita = st.columns([1.35, 1], gap="large")
     with esquerda:
         st.subheader("Seu roteiro de estudo", anchor=False)
         with st.container(border=True):
             st.markdown(estado["atividades"])
+        if any(v == 0 for v in estado["plano"].values()):
+            st.caption(
+                "Blocos com zero minutos ficam para outra sessão; priorize o que couber no tempo reservado."
+            )
+        if estado.get("suposicoes"):
+            with st.expander("Suposições da proposta"):
+                for suposicao in estado["suposicoes"]:
+                    st.write(suposicao)
+        with st.expander("Contexto considerado"):
+            st.write(estado["materia"])
+            st.write(estado.get("detalhes") or "Sem detalhes adicionais.")
+            for resposta in estado.get("respostas", []):
+                st.write(resposta["pergunta"])
+                st.caption(resposta["resposta"])
         if anterior:
             st.subheader("O que mudou", anchor=False)
-            linhas = [
-                {
-                    "Bloco": ROTULOS[b],
-                    "Antes (min)": anterior[b],
-                    "Agora (min)": estado["plano"][b],
-                    "Diferença (min)": estado["plano"][b] - anterior[b],
-                }
-                for b in BLOCOS
-            ]
-            st.dataframe(linhas, hide_index=True, width="stretch")
-        st.caption(
-            "Ao mudar o tempo, as atividades permanecem e seus minutos são redistribuídos. "
-            "Adapte a profundidade do exercício ao tempo reservado."
-        )
+            st.dataframe(
+                [
+                    {
+                        "Bloco": ROTULOS[b],
+                        "Antes (min)": anterior[b],
+                        "Agora (min)": estado["plano"][b],
+                        "Diferença (min)": estado["plano"][b] - anterior[b],
+                    }
+                    for b in BLOCOS
+                ],
+                hide_index=True,
+                width="stretch",
+            )
+            if estado.get("proposta_anterior"):
+                with st.expander("Comparar com o roteiro anterior"):
+                    st.markdown(estado["proposta_anterior"]["atividades"])
+        st.caption("Alterar tempo, modo ou contexto gera uma nova proposta de atividades e distribuição.")
 
     with direita:
         if aprovado:
             st.success("Plano aprovado. Sua sessão está pronta!", icon=":material/check_circle:")
             st.write(
-                "Este planejamento foi finalizado e está salvo. "
-                "Use **Novo planejamento** para preparar outra sessão."
+                "O planejamento está no histórico lateral. Quando quiser avançar, prepare a próxima sessão."
             )
         else:
-            st.subheader("O plano precisa caber em você", anchor=False)
-            st.write("Aprove a proposta ou ajuste o tempo disponível. A decisão é sua.")
-            revisao = f"{identificador}_{estado['revisoes']}"
-            with st.form(f"revisao_{revisao}"):
+            st.subheader("Ajuste antes de aprovar", anchor=False)
+            st.write("Confira a proposta. Você pode mudar o tempo, o modo e o foco do estudo.")
+            # Preserva a identidade dos controles entre alterações da mesma sessão.
+            chave = f"revisao_{identificador}"
+            with st.form(chave):
                 novo_tempo = st.number_input(
                     "Tempo disponível agora (min)",
                     min_value=1,
                     max_value=1440,
                     value=estado["minutos"],
                     step=1,
-                    key=f"tempo_{revisao}",
+                    key=f"tempo_{chave}",
                 )
                 novo_modo = st.selectbox(
-                    "Distribuição do tempo",
+                    "Modo de estudo",
                     list(MODOS),
                     index=list(MODOS).index(estado["modo"]),
                     format_func=MODOS.get,
-                    key=f"modo_{revisao}",
+                    key=f"modo_{chave}",
                 )
-                proporcoes = [
-                    f"{MODOS[m]}: " + " / ".join(str(PERCENTUAIS[m][b]) for b in BLOCOS) + "%" for m in MODOS
+                with st.expander("Ajustar assunto, nível ou objetivo"):
+                    materia, nivel, detalhes = formulario_contexto(estado, chave)
+                referencias = [
+                    f"{MODOS[m]}: " + "/".join(str(PERCENTUAIS[m][b]) for b in BLOCOS) for m in MODOS
                 ]
-                st.caption(". ".join(proporcoes) + ".")
+                st.caption("Base — " + "; ".join(referencias) + ". A proposta adapta a base ao assunto.")
                 ajustar = st.form_submit_button("Aplicar alteração", width="stretch")
                 aprovar = st.form_submit_button("Aprovar plano", type="primary", width="stretch")
             if ajustar or aprovar:
-                mudou = novo_tempo != estado["minutos"] or novo_modo != estado["modo"]
+                mudou = (
+                    novo_tempo != estado["minutos"]
+                    or novo_modo != estado["modo"]
+                    or materia.strip() != estado["materia"]
+                    or nivel != estado.get("nivel", "inicial")
+                    or detalhes.strip() != estado.get("detalhes", "")
+                )
                 if aprovar and mudou:
                     st.warning("Aplique a alteração primeiro e confira o novo plano antes de aprovar.")
                 elif ajustar and not mudou:
-                    st.info("O tempo e o modo já são estes. Altere um deles para recalcular.")
+                    st.info("Altere o tempo, o modo ou o contexto para gerar uma nova proposta.")
                 else:
-                    try:
-                        enviar_revisao(
-                            BANCO, identificador, "aprovar" if aprovar else "ajustar", novo_tempo, novo_modo
-                        )
-                        st.rerun()
-                    except (ValueError, ErroIA, sqlite3.Error) as erro:
-                        mostrar_erro(erro)
-            st.caption("Sua proposta já está salva. Você pode fechar a aplicação e continuar pelo código.")
+                    executar_operacao(
+                        lambda: enviar_revisao(
+                            BANCO,
+                            identificador,
+                            "aprovar" if aprovar else "ajustar",
+                            novo_tempo,
+                            novo_modo,
+                            materia=materia,
+                            nivel=nivel,
+                            detalhes=detalhes,
+                        ),
+                        "Salvando aprovação…" if aprovar else "Adaptando roteiro e distribuição…",
+                    )
+        st.divider()
+        if st.button(
+            "Continuar este estudo", key="continuar", icon=":material/arrow_forward:", width="stretch"
+        ):
+            voltar_ao_inicio(identificador)
+            st.rerun()
+        st.caption(
+            "Cria outra sessão usando este roteiro como contexto. Informe o que estudou e o próximo objetivo."
+        )
+
+
+if "plano_ativo" not in st.session_state and st.query_params.get("plano"):
+    st.session_state["plano_ativo"] = st.query_params["plano"]
+
+with st.sidebar:
+    st.markdown(
+        '<div class="brand">Esquematiza<span style="color:#839d64">.</span>'
+        "<small>UM ESTUDO LEVA AO PRÓXIMO</small></div>",
+        unsafe_allow_html=True,
+    )
+    st.divider()
+    if st.button("Novo planejamento", key="novo", width="stretch", icon=":material/add:"):
+        voltar_ao_inicio()
+        st.rerun()
+    origem = st.radio(
+        "Sugestões para novas sessões",
+        ["demo", "gemini"],
+        index=1 if os.getenv("PLANO_B_ORIGEM", "demo") == "gemini" else 0,
+        format_func=lambda v: "Demonstração · sem API" if v == "demo" else "Gemini · IA real",
+        key="origem",
+    )
+    st.divider()
+    st.subheader("Planejamentos anteriores", anchor=False)
+    busca = st.text_input("Buscar planejamento", placeholder="Busque por assunto ou título", key="busca")
+    try:
+        historico = listar_planos(BANCO)
+        encontrados = [
+            p
+            for p in historico
+            if normalizar_busca(busca) in normalizar_busca(p["titulo"] + " " + p["materia"])
+        ]
+        if not encontrados:
+            st.caption("Nenhum planejamento encontrado." if busca else "Seus planejamentos aparecerão aqui.")
+        icones = {
+            "aprovado": ":material/check_circle:",
+            "revisao": ":material/edit_note:",
+            "esclarecimento": ":material/help:",
+            "gerando": ":material/pending:",
+        }
+        rotulos = {
+            "aprovado": "Aprovado",
+            "revisao": "Em revisão",
+            "esclarecimento": "Aguardando contexto",
+            "gerando": "Geração pendente",
+        }
+        with st.container(height=350 if len(encontrados) > 5 else "content", border=False):
+            for plano in encontrados:
+                if st.button(
+                    plano["titulo"],
+                    key=f"historico_{plano['id']}",
+                    width="stretch",
+                    icon=icones.get(plano["fase"], ":material/description:"),
+                    type="primary" if plano["id"] == st.session_state.get("plano_ativo") else "secondary",
+                    help=f"{rotulos.get(plano['fase'], 'Salvo')} · {plano['criado_em'][:10]} · {plano['materia']}",
+                ):
+                    abrir_na_tela(plano["id"])
+                    st.rerun()
+        st.caption("Salvos neste computador. Você pode voltar pelo nome, sem guardar códigos.")
+    except sqlite3.Error as erro:
+        st.error(mensagem_erro(erro))
+    with st.expander("Sobre o projeto"):
+        st.write("Planejamento com revisão humana, controle de fluxo e retomada de estado.")
+        st.caption("TELP · LangGraph + Python + Streamlit. Histórico local em SQLite.")
+
+aviso = st.session_state.pop("erro_operacao", None)
+if aviso:
+    st.error(aviso)
+identificador = st.session_state.get("plano_ativo")
+
+if not identificador:
+    st.markdown(
+        '<div class="eyebrow">SEU PRÓXIMO PASSO NO ESTUDO</div>'
+        '<h1 class="hero-title">Dê um foco.<br>Encontre seu caminho.</h1>'
+        '<p class="hero-subtitle">Conte o que deseja aprender e o que já sabe. '
+        "Revise a proposta e conecte uma sessão à próxima.</p>",
+        unsafe_allow_html=True,
+    )
+    mostrar_etapas()
+    fonte_id = st.session_state.get("continuar_de")
+    fonte = None
+    if fonte_id:
+        try:
+            fonte = consultar_plano(BANCO, fonte_id).values
+            st.info(
+                f"Nova sessão a partir de: {fonte.get('titulo', fonte['materia'])}. "
+                "Atualize o tópico e conte o que estudou e para onde quer avançar."
+            )
+            with st.expander("Roteiro da sessão anterior"):
+                st.markdown(fonte["atividades"])
+                st.caption("Este é o roteiro planejado; ele não comprova que as atividades foram realizadas.")
+        except ERROS as erro:
+            st.error(mensagem_erro(erro))
+            st.stop()
+    esquerda, direita = st.columns([1.35, 1], gap="large")
+    with esquerda:
+        st.subheader("Comece pelo que quer aprender", anchor=False)
+        if origem == "demo":
+            st.info("Demonstração: roteiro e perguntas seguem regras locais, sem chamada à IA.")
+        sem_chave = origem == "gemini" and not os.getenv("GOOGLE_API_KEY", "").strip()
+        if sem_chave:
+            st.warning("Para usar IA real, configure GOOGLE_API_KEY no arquivo .env e reinicie a aplicação.")
+        chave = f"novo_{st.session_state.get('nova_versao', 0)}"
+        with st.form(f"criar_{chave}"):
+            valores = {"materia": fonte["materia"], "nivel": fonte.get("nivel", "inicial")} if fonte else {}
+            materia, nivel, detalhes = formulario_contexto(valores, chave)
+            minutos = st.number_input(
+                "Tempo disponível (min)",
+                min_value=1,
+                max_value=1440,
+                value=120,
+                step=1,
+                key=f"minutos_{chave}",
+            )
+            modo = st.selectbox(
+                "Como você quer começar?", list(MODOS), format_func=MODOS.get, key=f"modo_{chave}"
+            )
+            criar = st.form_submit_button(
+                "Gerar planejamento", type="primary", width="stretch", disabled=sem_chave
+            )
+        if criar:
+            try:
+                validar_entrada(materia, minutos, modo)
+                validar_contexto(nivel, detalhes)
+            except ERROS as erro:
+                st.error(mensagem_erro(erro))
+            else:
+                identificador = novo_identificador()
+                abrir_na_tela(identificador)
+                executar_operacao(
+                    lambda: iniciar_plano(
+                        BANCO,
+                        identificador,
+                        materia,
+                        minutos,
+                        modo,
+                        origem,
+                        nivel=nivel,
+                        detalhes=detalhes,
+                        plano_origem=fonte_id,
+                    ),
+                    "Analisando o contexto do seu estudo…",
+                )
+    with direita:
+        st.markdown(
+            '<div class="note-card"><div class="eyebrow">UMA SESSÃO, TRÊS MOMENTOS</div>'
+            '<p><span class="note-number">01</span><br><b>Entender</b><br>Construa uma base para o assunto.</p>'
+            '<p><span class="note-number">02</span><br><b>Experimentar</b><br>Coloque uma ideia em prática.</p>'
+            '<p><span class="note-number">03</span><br><b>Consolidar</b><br>Revise e escolha o próximo passo.</p>'
+            "</div>",
+            unsafe_allow_html=True,
+        )
+        st.caption(
+            "Seja específico: em vez de apenas ‘estatística’, experimente ‘interpretar intervalos de "
+            "confiança’. Você pode indicar autores, dificuldades e conhecimentos prévios."
+        )
+else:
+    try:
+        snapshot = consultar_plano(BANCO, identificador)
+    except ERROS as erro:
+        st.error(mensagem_erro(erro))
+        if st.button("Voltar ao início", key="voltar_erro"):
+            voltar_ao_inicio()
+            st.rerun()
+        st.stop()
+    estado = snapshot.values
+    st.markdown('<div class="eyebrow">SUA SESSÃO DE ESTUDO</div>', unsafe_allow_html=True)
+    st.title(estado.get("titulo") or estado["materia"], anchor=False)
+    if estado.get("titulo") != estado["materia"]:
+        st.caption(estado["materia"])
+    if estado["origem"] == "demo":
+        st.info(
+            "Demonstração · roteiro, perguntas e proporções seguem regras locais. Nenhuma IA foi chamada."
+        )
+    else:
+        st.caption(f"Sugestões do Gemini · {estado.get('modelo', 'geração pendente')}")
+    if estado.get("plano_origem"):
+        if st.button("Ver sessão de origem", key="ver_origem", icon=":material/history:"):
+            abrir_na_tela(estado["plano_origem"])
+            st.rerun()
+    if snapshot.next == ("gerar_atividades",):
+        st.warning("A geração está pendente. Seus dados estão salvos no histórico lateral.")
+        if estado.get("proposta_anterior"):
+            with st.expander("Última proposta disponível · ainda não atualizada"):
+                st.markdown(estado["proposta_anterior"]["atividades"])
+        if st.button("Tentar gerar novamente", key="tentar", type="primary"):
+            executar_operacao(lambda: tentar_geracao_novamente(BANCO, identificador), "Tentando novamente…")
+    elif snapshot.next == ("esclarecer_assunto",):
+        mostrar_esclarecimento(estado, identificador)
+    elif estado.get("plano"):
+        mostrar_proposta(estado, identificador)
+    else:
+        st.warning("Este planejamento ainda não possui uma proposta disponível.")
 
 st.markdown(
-    '<div class="footer">PLANO B · Uma etapa de cada vez. '
-    "Planejamento com revisão humana e espaço para imprevistos.</div>",
+    '<div class="footer">ESQUEMATIZA · Um estudo leva ao próximo. '
+    "Planejamento com revisão humana e espaço para mudanças.</div>",
     unsafe_allow_html=True,
 )

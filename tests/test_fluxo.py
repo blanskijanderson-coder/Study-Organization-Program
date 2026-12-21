@@ -6,13 +6,19 @@ from pathlib import Path
 import pytest
 
 from fluxo import (
+    abrir_grafo,
+    configuracao,
     consultar_plano,
     enviar_revisao,
     iniciar_plano,
+    listar_planos,
     novo_identificador,
+    responder_esclarecimento,
     tentar_geracao_novamente,
 )
-from ia import ErroIA, Sugestoes
+from ia import ErroIA, gerar_atividades
+
+ASSUNTO = "Ownership e empréstimos em Rust"
 
 
 @pytest.fixture
@@ -20,48 +26,142 @@ def banco(tmp_path):
     return tmp_path / "dados" / "teste.sqlite"
 
 
-def test_interrupcao_revisoes_e_aprovacao_sem_regenerar(banco):
+def test_ajuste_regenera_e_aprovacao_leitura_e_reenvio_nao_regeneram(banco):
     chamadas = []
 
-    def gerador(materia, origem):
-        chamadas.append(materia)
-        return Sugestoes("Atividades preservadas", origem, "modelo de teste")
+    def gerador(pedido, origem):
+        chamadas.append(pedido)
+        return gerar_atividades(pedido, origem)
 
     codigo = novo_identificador()
-    inicial = iniciar_plano(banco, codigo, "Rust", 120, gerador=gerador)
+    inicial = iniciar_plano(
+        banco, codigo, ASSUNTO, 120, gerador=gerador, nivel="basico", detalhes="Revisar borrowing"
+    )
     assert inicial.next == ("revisar_plano",)
     assert any(t.interrupts for t in inicial.tasks)
     assert not inicial.values["aprovado"]
-    # Reenviar a criação com o mesmo ID não cria outra execução.
-    iniciar_plano(banco, codigo, "Rust", 120, gerador=gerador)
-    for _ in range(3):
-        consultar_plano(banco, codigo)
+    iniciar_plano(banco, codigo, ASSUNTO, 120, gerador=gerador)
+    consultar_plano(banco, codigo)
+    listar_planos(banco)
+    assert len(chamadas) == 1
     revisado = enviar_revisao(banco, codigo, "ajustar", 40, "emergencia", gerador=gerador)
-    assert revisado.values["plano"] == {"teoria": 8, "pratica": 24, "revisao": 8}
+    assert revisado.values["plano"] == {"teoria": 4, "pratica": 28, "revisao": 8}
     assert revisado.values["plano_anterior"] == inicial.values["plano"]
     assert revisado.values["revisoes"] == 1
-    assert revisado.values["atividades"] == "Atividades preservadas"
+    assert revisado.values["atividades"] != inicial.values["atividades"]
+    assert chamadas[-1].nivel == "basico"
+    assert chamadas[-1].detalhes == "Revisar borrowing"
+    assert chamadas[-1].minutos == 40
+    assert chamadas[-1].modo == "emergencia"
+    assert chamadas[-1].roteiro_anterior == inicial.values["atividades"]
+    assert revisado.values["proposta_anterior"]["atividades"] == inicial.values["atividades"]
     igual = enviar_revisao(banco, codigo, "ajustar", 40, "emergencia", gerador=gerador)
     assert igual.values["revisoes"] == 1
     final = enviar_revisao(banco, codigo, "aprovar", gerador=gerador)
-    assert final.values["aprovado"]
-    assert final.next == ()
-    assert len(chamadas) == 1
+    assert final.values["aprovado"] and final.next == ()
+    assert len(chamadas) == 2
     assert enviar_revisao(banco, codigo, "aprovar").values["aprovado"]
     with pytest.raises(ValueError, match="já foi aprovado"):
         enviar_revisao(banco, codigo, "ajustar", 10, "normal")
 
 
-def test_retomada_real_em_outro_processo(banco):
+def test_nivel_e_detalhes_podem_mudar_na_revisao(banco):
     codigo = novo_identificador()
-    iniciar_plano(banco, codigo, "Rust", 120)
+    inicial = iniciar_plano(banco, codigo, ASSUNTO, 60)
+    revisado = enviar_revisao(banco, codigo, "ajustar", nivel="avancado", detalhes="Comparar Rc e Arc")
+    assert revisado.values["atividades"] != inicial.values["atividades"]
+    assert revisado.values["nivel"] == "avancado"
+    assert revisado.values["detalhes"] == "Comparar Rc e Arc"
+
+
+def test_base_editavel_e_preservacao_da_proposta_salva(banco, monkeypatch):
+    from regras import PERCENTUAIS
+
+    codigo = novo_identificador()
+    inicial = iniciar_plano(banco, codigo, "Análise de gráficos", 100)
+    monkeypatch.setitem(PERCENTUAIS, "normal", {"teoria": 20, "pratica": 40, "revisao": 40})
+    assert consultar_plano(banco, codigo).values["percentuais"] == inicial.values["percentuais"]
+    novo = enviar_revisao(banco, codigo, "ajustar", 120, "normal")
+    assert novo.values["percentuais"] == {"teoria": 20, "pratica": 40, "revisao": 40}
+    assert sum(novo.values["plano"].values()) == 120
+
+
+def test_assunto_amplo_pausa_para_esclarecimento_e_usa_as_respostas(banco):
+    codigo = novo_identificador()
+    inicial = iniciar_plano(banco, codigo, "Estatística", 60)
+    assert inicial.next == ("esclarecer_assunto",)
+    assert any(t.interrupts for t in inicial.tasks)
+    assert "plano" not in inicial.values
+    pergunta = inicial.values["perguntas"][0]
+    with pytest.raises(ValueError, match="Responda"):
+        responder_esclarecimento(banco, codigo, {}, materia="Estatística", nivel="inicial", detalhes="")
+    pronto = responder_esclarecimento(
+        banco,
+        codigo,
+        {pergunta: "Interpretar intervalos de confiança"},
+        materia="Estatística",
+        nivel="basico",
+        detalhes="Já sei calcular média e variância",
+    )
+    assert pronto.next == ("revisar_plano",)
+    assert "intervalos de confiança" in pronto.values["atividades"]
+    assert pronto.values["respostas"][0]["resposta"] == "Interpretar intervalos de confiança"
+    assert pronto.values["rodadas_esclarecimento"] == 1
+    assert pronto.values["permitir_suposicoes"]
+
+
+def test_pode_seguir_com_sup_posicoes_em_assunto_amplo(banco):
+    codigo = novo_identificador()
+    iniciar_plano(banco, codigo, "Rust", 60)
+    pronto = responder_esclarecimento(
+        banco,
+        codigo,
+        {},
+        materia="Rust",
+        nivel="inicial",
+        detalhes="",
+        permitir_suposicoes=True,
+    )
+    assert pronto.next == ("revisar_plano",)
+    assert pronto.values["suposicoes"]
+
+
+def test_entrada_sem_intencao_pode_ser_corrigida_sem_perder_planejamento(banco):
+    codigo = novo_identificador()
+    inicial = iniciar_plano(banco, codigo, "bom dia flor do dia", 60)
+    assert inicial.values["avaliacao"] == "invalido"
+    assert "plano" not in inicial.values
+    with pytest.raises(ValueError, match="Explique"):
+        responder_esclarecimento(
+            banco,
+            codigo,
+            {},
+            materia="bom dia flor do dia",
+            nivel="inicial",
+            detalhes="",
+            permitir_suposicoes=True,
+        )
+    pronto = responder_esclarecimento(
+        banco,
+        codigo,
+        {},
+        materia="bom dia flor do dia",
+        nivel="intermediario",
+        detalhes="Analisar rima, metáfora e vocativo nessa expressão em português",
+    )
+    assert pronto.next == ("revisar_plano",)
+    assert pronto.values["avaliacao"] == "valido"
+    assert pronto.values["revisoes"] == 0
+
+
+def test_retomada_e_historico_em_outro_processo(banco):
+    codigo = novo_identificador()
+    iniciar_plano(banco, codigo, ASSUNTO, 120)
     script = """
 import json, sys
-from fluxo import consultar_plano, enviar_revisao
+from fluxo import listar_planos, enviar_revisao
 banco, codigo = sys.argv[1:]
-antes = consultar_plano(banco, codigo)
-assert antes.values['minutos'] == 120
-assert antes.next == ('revisar_plano',)
+assert listar_planos(banco)[0]['id'] == codigo
 depois = enviar_revisao(banco, codigo, 'ajustar', 40, 'emergencia')
 print(json.dumps(depois.values['plano']))
 """
@@ -73,16 +173,18 @@ print(json.dumps(depois.values['plano']))
         check=True,
         timeout=30,
     )
-    assert json.loads(resultado.stdout) == {"teoria": 8, "pratica": 24, "revisao": 8}
+    assert json.loads(resultado.stdout) == {"teoria": 4, "pratica": 28, "revisao": 8}
     assert consultar_plano(banco, codigo).values["minutos"] == 40
 
 
-def test_revisao_invalida_nao_altera_checkpoint(banco):
+def test_validacao_nao_altera_checkpoint(banco):
     codigo = novo_identificador()
-    iniciar_plano(banco, codigo, "Rust", 120)
+    iniciar_plano(banco, codigo, ASSUNTO, 120)
     for minutos, modo in [(0, "normal"), (10, "invalido")]:
         with pytest.raises(ValueError):
             enviar_revisao(banco, codigo, "ajustar", minutos, modo)
+    with pytest.raises(ValueError):
+        enviar_revisao(banco, codigo, "ajustar", nivel="outro")
     assert consultar_plano(banco, codigo).values["minutos"] == 120
     with pytest.raises(ValueError):
         consultar_plano(banco, "outro-id")
@@ -90,41 +192,134 @@ def test_revisao_invalida_nao_altera_checkpoint(banco):
         consultar_plano(banco, novo_identificador())
 
 
-def test_percentuais_do_plano_salvo_sao_preservados(banco, monkeypatch):
-    from regras import PERCENTUAIS
+def test_continuacao_copia_contexto_sem_alterar_ou_presumir_conclusao_da_origem(banco):
+    pai, filho = novo_identificador(), novo_identificador()
+    original = iniciar_plano(
+        banco, pai, "Probabilidade e estatística", 90, detalhes="Análise estatística de gráficos"
+    )
+    recebidos = []
 
+    def gerador(pedido, origem):
+        recebidos.append(pedido)
+        return gerar_atividades(pedido, origem)
+
+    novo = iniciar_plano(
+        banco,
+        filho,
+        "Probabilidade empírica",
+        60,
+        gerador=gerador,
+        detalhes="Já analisei gráficos; quero relacionar frequências observadas à probabilidade",
+        plano_origem=pai,
+    )
+    assert novo.values["plano_origem"] == pai
+    assert recebidos[0].contexto_anterior["atividades"] == original.values["atividades"]
+    assert recebidos[0].contexto_anterior["aprovado"] is False
+    assert consultar_plano(banco, pai).values == original.values
+    assert novo.values["contexto_anterior"].get("contexto_anterior") is None
+
+
+def test_falhas_na_criacao_e_revisao_preservam_entrada_e_ultima_proposta(banco):
     codigo = novo_identificador()
-    iniciar_plano(banco, codigo, "Rust", 120)
-    monkeypatch.setitem(PERCENTUAIS, "normal", {"teoria": 20, "pratica": 40, "revisao": 40})
-    salvo = consultar_plano(banco, codigo)
-    assert salvo.values["percentuais"] == {"teoria": 30, "pratica": 50, "revisao": 20}
-    revisado = enviar_revisao(banco, codigo, "ajustar", 100, "normal")
-    assert revisado.values["percentuais"] == {"teoria": 20, "pratica": 40, "revisao": 40}
-    assert revisado.values["plano"] == {"teoria": 20, "pratica": 40, "revisao": 40}
 
-
-def test_planos_isolados(banco):
-    primeiro, segundo = novo_identificador(), novo_identificador()
-    iniciar_plano(banco, primeiro, "Rust", 120)
-    iniciar_plano(banco, segundo, "Java", 60)
-    enviar_revisao(banco, primeiro, "ajustar", 40, "emergencia")
-    assert consultar_plano(banco, segundo).values["minutos"] == 60
-    assert consultar_plano(banco, segundo).values["materia"] == "Java"
-
-
-def test_falha_da_ia_preserva_entrada_e_permite_nova_tentativa(banco):
-    codigo = novo_identificador()
-
-    def falhar(materia, origem):
+    def falhar(pedido, origem):
         raise ErroIA("Serviço indisponível")
 
     with pytest.raises(ErroIA):
-        iniciar_plano(banco, codigo, "Rust", 120, gerador=falhar)
+        iniciar_plano(banco, codigo, ASSUNTO, 120, gerador=falhar)
     salvo = consultar_plano(banco, codigo)
-    assert salvo.values["materia"] == "Rust"
-    assert "plano" not in salvo.values
     assert salvo.next == ("gerar_atividades",)
+    assert listar_planos(banco)[0]["fase"] == "gerando"
     pronto = tentar_geracao_novamente(banco, codigo)
-    assert pronto.next == ("revisar_plano",)
+    with pytest.raises(ErroIA):
+        enviar_revisao(banco, codigo, "ajustar", 40, "emergencia", gerador=falhar)
+    pendente = consultar_plano(banco, codigo)
+    assert pendente.next == ("gerar_atividades",)
+    assert pendente.values["minutos"] == 40
+    assert pendente.values["proposta_anterior"]["plano"] == pronto.values["plano"]
+    with pytest.raises(ValueError, match="aguardando revisão"):
+        enviar_revisao(banco, codigo, "aprovar")
+    recuperado = tentar_geracao_novamente(banco, codigo)
+    assert recuperado.values["revisoes"] == 1
+    assert recuperado.values["plano_anterior"] == pronto.values["plano"]
+    assert recuperado.next == ("revisar_plano",)
     with pytest.raises(ValueError, match="geração pendente"):
         tentar_geracao_novamente(banco, codigo)
+
+
+def test_historico_deduplica_e_atualiza_titulo_e_status(banco):
+    assert listar_planos(banco) == []
+    codigos = [novo_identificador() for _ in range(3)]
+    iniciar_plano(banco, codigos[0], ASSUNTO, 120)
+    iniciar_plano(banco, codigos[1], "Matemática", 60)
+    iniciar_plano(banco, codigos[2], "que fome", 20)
+    enviar_revisao(banco, codigos[0], "ajustar", materia="Prática de piano")
+    enviar_revisao(banco, codigos[0], "aprovar")
+    lista = listar_planos(banco)
+    assert len(lista) == 3
+    assert lista[0]["id"] == codigos[0]
+    assert lista[0]["titulo"] == "Prática de piano"
+    assert lista[0]["fase"] == "aprovado"
+    assert {p["fase"] for p in lista} == {"aprovado", "esclarecimento"}
+
+
+def test_compatibilidade_com_checkpoint_antigo_sem_novos_campos(banco):
+    from langgraph.checkpoint.sqlite import SqliteSaver
+    from langgraph.graph import END, START, StateGraph
+    from langgraph.types import interrupt
+
+    from fluxo import EstadoPlano
+
+    codigo = "pb-012345abcdef"
+    banco.parent.mkdir(parents=True)
+    # Reproduz um checkpoint da versão anterior, parado no mesmo nó de revisão.
+    antigo = StateGraph(EstadoPlano)
+    antigo.add_node("gerar_atividades", lambda e: {"atividades": "Roteiro antigo", "modelo": "legado"})
+    antigo.add_node(
+        "calcular_plano",
+        lambda e: {
+            "plano": {"teoria": 36, "pratica": 60, "revisao": 24},
+            "percentuais": {"teoria": 30, "pratica": 50, "revisao": 20},
+        },
+    )
+
+    def revisar(estado):
+        interrupt({"tipo": "revisao_humana", "plano": estado["plano"]})
+        return {"aprovado": True}
+
+    antigo.add_node("revisar_plano", revisar)
+    antigo.add_edge(START, "gerar_atividades")
+    antigo.add_edge("gerar_atividades", "calcular_plano")
+    antigo.add_edge("calcular_plano", "revisar_plano")
+    antigo.add_edge("revisar_plano", END)
+    with SqliteSaver.from_conn_string(str(banco)) as saver:
+        antigo.compile(checkpointer=saver).invoke(
+            {
+                "materia": ASSUNTO,
+                "minutos": 120,
+                "modo": "normal",
+                "origem": "demo",
+                "aprovado": False,
+                "revisoes": 0,
+            },
+            configuracao(codigo),
+        )
+    assert listar_planos(banco)[0]["titulo"] == ASSUNTO
+    salvo = consultar_plano(banco, codigo)
+    assert salvo.values["atividades"] == "Roteiro antigo"
+    novo = enviar_revisao(banco, codigo, "ajustar", 40, "emergencia")
+    assert novo.next == ("revisar_plano",)
+    assert novo.values["nivel"] == "inicial"
+    assert novo.values["atividades"] != "Roteiro antigo"
+    assert novo.values["proposta_anterior"]["atividades"] == "Roteiro antigo"
+    assert enviar_revisao(banco, codigo, "aprovar").values["aprovado"]
+
+
+def test_planos_isolados_e_estado_final_salvo(banco):
+    primeiro, segundo = novo_identificador(), novo_identificador()
+    iniciar_plano(banco, primeiro, ASSUNTO, 120)
+    iniciar_plano(banco, segundo, "Coleções em Java", 60)
+    enviar_revisao(banco, primeiro, "ajustar", 40, "emergencia")
+    assert consultar_plano(banco, segundo).values["minutos"] == 60
+    with abrir_grafo(banco) as grafo:
+        assert grafo.get_state(configuracao(primeiro)).values["fase"] == "revisao"

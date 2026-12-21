@@ -1,18 +1,18 @@
-# Plano B 🌿
+# Esquematiza 🌿
 
-Planejador de sessões de estudo com **LangGraph**, revisão humana e persistência em
-SQLite. Interface web local em **Streamlit**, desenvolvida para o trabalho final de
+Planejador de sessões de estudo com **LangGraph**, revisão humana, esclarecimento
+de objetivos e continuidade entre sessões. Interface web local em **Streamlit**,
+com checkpoints e histórico em **SQLite**, desenvolvida para o trabalho final de
 Tópicos Especiais em Linguagens de Programação (modalidade 3).
 
-O estudante escolhe um assunto e o tempo disponível. O sistema sugere atividades,
-distribui os minutos e **pausa de verdade no grafo** para aguardar uma decisão.
-Quando surge um imprevisto, o estudante altera a disponibilidade, confere a
-comparação entre os planos e decide quando aprovar.
+O estudante informa assunto, nível, objetivo, tempo e modo. O Gemini pode pedir
+esclarecimentos antes de sugerir uma distribuição e três atividades. O estudante
+revê a proposta, ajusta as condições e aprova quando estiver satisfeito.
 
-## Executar localmente
+## Executar
 
-Requer **Python 3.12 ou superior** para as versões fixadas em `requirements.txt`.
-Python 3.12 foi usado na verificação. O Python 3.10 usado pelo ROS 2 não é alterado.
+Requer **Python 3.12 ou superior**, com as dependências fixadas em `requirements.txt`.
+O Python 3.10 do ROS 2 não é alterado.
 
 ```bash
 cd /home/janderson/Trabalhos/telp/trabalho_final
@@ -22,142 +22,183 @@ python -m pip install -r requirements.txt
 ./iniciar.sh
 ```
 
-Abra [http://localhost:8501](http://localhost:8501). Para interromper o servidor,
-use `Ctrl+C`. A configuração restringe o acesso à própria máquina.
+Abra [http://localhost:8501](http://localhost:8501). Para parar, use `Ctrl+C`.
+Se o ambiente já está instalado, basta `./iniciar.sh`. Os scripts limpam o
+`PYTHONPATH` externo do processo, isolando as bibliotecas do ROS 2.
 
-O **modo demonstração funciona sem chave e sem internet**, com atividades
-predefinidas claramente identificadas na interface. Ele usa o grafo e o SQLite
-reais. Não representa uma chamada a um modelo de IA.
+O **modo demonstração funciona sem internet ou chave**, com perguntas, proporções
+e atividades produzidas por regras locais. A interface identifica essa limitação.
+O grafo, as interrupções, o histórico e os checkpoints são reais nos dois modos.
 
-Se o ambiente virtual já existe e as dependências foram instaladas, basta
-`./iniciar.sh`. O script também isola o projeto de um `PYTHONPATH` externo, como o
-carregado por terminais do ROS 2, sem alterar a instalação do ROS.
-
-## Usar IA real com Gemini
+## Gemini e configuração existente
 
 ```bash
 cp .env.example .env
 ```
 
-Preencha `GOOGLE_API_KEY` no `.env`, confira o identificador de modelo em
-`PLANO_B_MODELO` e reinicie o servidor. Na barra lateral, escolha **Gemini · IA real**
-antes de gerar um novo planejamento. O serviço depende de conexão, acesso ao
-modelo e limites da conta; podem existir cobranças do fornecedor.
+Faça essa cópia apenas se ainda não tem um `.env`. Preencha `GOOGLE_API_KEY`,
+confira `PLANO_B_MODELO` e reinicie o servidor. Escolha **Gemini · IA real** na
+barra lateral antes de criar uma sessão. O padrão é `gemini-3.5-flash-lite`.
 
-A origem fica registrada em cada planejamento. Abrir uma sessão existente não
-troca suas atividades por uma nova geração. Se a chamada falhar, a entrada fica
-salva e a tela oferece **Tentar gerar novamente**. Não há troca silenciosa de IA
-real por demonstração.
+O prefixo `PLANO_B_` das variáveis foi mantido por compatibilidade. Seu `.env` e o
+arquivo `dados/planejamentos.sqlite` anteriores continuam válidos. O nome público
+do projeto agora é **Esquematiza**. O histórico reconhece IDs antigos `pb-...` e
+novos `esq-...`; a interface permite abrir os planejamentos pelo nome.
 
-O modelo padrão é `gemini-3.5-flash-lite`. Se o Google retornar erro 404 por modelo
-indisponível, atualize `PLANO_B_MODELO` no `.env`, reinicie o servidor e clique em
-**Tentar gerar novamente** no planejamento pendente. O modelo anterior,
-`gemini-2.5-flash-lite`, exige uso prévio da família Gemini 2.5 e pode recusar
-contas novas.
+A origem é preservada ao reabrir uma sessão. Geração, esclarecimento e alterações
+podem consumir novas chamadas à API. Consultar o histórico e aprovar uma proposta
+não chamam o modelo. O acesso depende da conexão, permissões e cota da conta, e
+pode estar sujeito à cobrança do provedor. Não há troca silenciosa por demonstração.
 
-O erro 503 indica indisponibilidade temporária do serviço, como alta demanda no
-Google. Aguarde alguns instantes e use **Tentar gerar novamente**. A entrada
-continua salva no mesmo planejamento e não é necessário trocar a chave por esse erro.
+Se uma chamada falhar, o planejamento fica no histórico como **geração pendente**.
+A tela oferece **Tentar gerar novamente**, usando o contexto já salvo. Durante uma
+falha de atualização, a proposta anterior fica identificada como desatualizada e
+não pode ser aprovada como se já refletisse os novos parâmetros.
 
-## As três funcionalidades
+- **404:** conferir o modelo e reiniciar o servidor. O antigo `gemini-2.5-flash-lite`
+  pode recusar contas novas que não utilizaram a família Gemini 2.5.
+- **429:** conferir cota ou aguardar liberação pelo fornecedor.
+- **503:** indisponibilidade temporária, como alta demanda. Aguardar e tentar depois.
 
-1. **Controle de fluxo:** três nós e uma aresta condicional decidem entre
-   finalizar e recalcular.
-2. **Revisão humana:** `interrupt()` suspende a execução; a interface envia a
-   decisão com `Command(resume=...)`.
-3. **Persistência e retomada:** um `SqliteSaver` mantém os checkpoints em
-   `dados/planejamentos.sqlite`, identificados por `thread_id`.
+Chaves e dados locais são ignorados pelo Git. Não coloque sua chave no código.
+
+## Como usar
+
+1. Informe um tópico específico e o nível: **inicial, básico, intermediário ou avançado**.
+2. Descreva conhecimentos prévios, dificuldades, objetivo e, se necessário, autor ou material.
+3. Escolha tempo e modo e clique em **Gerar planejamento**.
+4. Se o contexto estiver vago, responda às perguntas ou escolha **Gerar com o contexto atual**.
+   Nesse caso, a proposta deve explicitar as suposições. Após os esclarecimentos,
+   o modelo recebe a orientação de prosseguir sem um novo ciclo de perguntas.
+5. Confira atividades, proporções e justificativa. Mude tempo, modo ou contexto e
+   use **Aplicar alteração** para gerar uma proposta atualizada.
+6. Use **Aprovar plano** para finalizar. O botão não confirma mudanças ainda não aplicadas.
+7. Reabra pelo menu **Planejamentos anteriores** ou use **Continuar este estudo**.
+
+A continuação cria uma sessão independente, com uma cópia do contexto e do roteiro
+anterior. Você pode mudar o tópico e contar o que estudou e o que deseja fazer
+agora. O planejamento de origem permanece intacto. O sistema não presume que uma
+atividade planejada ou aprovada foi efetivamente realizada.
+
+O histórico contém títulos resumidos sugeridos pela IA nas novas sessões Gemini.
+Sessões antigas usam o assunto como nome, sem chamada automática ao modelo. Há
+busca por título ou assunto. O SQLite existente mantém o histórico também depois
+de encerrar o servidor; não é necessário copiar códigos nem criar uma conta.
+
+## As funcionalidades do LangGraph
 
 ```mermaid
 flowchart TD
-    A[gerar_atividades] --> B[calcular_plano]
+    S[START] --> A[gerar_atividades]
+    A -->|contexto suficiente| B[calcular_plano]
+    A -->|vago ou sem intenção clara| E[esclarecer_assunto: interrupt]
+    E -->|contexto informado| A
     B --> C[revisar_plano: interrupt]
-    C -->|ajustar| B
+    C -->|ajustar condições| A
     C -->|aprovar| D[END]
 ```
 
-O nó de revisão recomeça ao ser retomado. Por isso, a chamada ao modelo e o cálculo
-ficam em nós separados: reabrir ou revisar não gera as atividades novamente.
-O SQLite guarda o estado durável; `st.session_state` guarda apenas o identificador
-ativo da interface. A URL também contém esse código, facilitando recarregar a página.
+- **Controle de fluxo:** quatro nós e arestas condicionais conduzem a esclarecimento,
+  cálculo, nova geração ou finalização.
+- **Revisão humana:** `interrupt()` pausa a execução em dois momentos; a interface
+  retoma com `Command(resume=...)` após uma escolha do estudante.
+- **Persistência e retomada:** `SqliteSaver` salva o estado por `thread_id`. O menu
+  encontra os planejamentos no mesmo banco, inclusive após reiniciar o processo.
 
-## Distribuição e limites
+O nó interrompido recomeça ao retomar. Por isso, as chamadas à IA ficam em outro
+nó. Reabrir um plano, atualizar visualmente a página ou aprovar não gera o roteiro
+outra vez. Já uma alteração efetiva retorna ao nó de geração e depois ao cálculo.
 
-| Modo | Teoria | Prática | Revisão |
+## Distribuição de tempo
+
+| Referência do modo | Teoria | Prática | Revisão |
 | --- | ---: | ---: | ---: |
 | Normal | 30% | 50% | 20% |
 | Emergência | 20% | 60% | 20% |
 
-`regras.py` contém as constantes `PERCENTUAIS`. Para mudar o comportamento,
-altere os valores mantendo inteiros não negativos com soma 100.
+Essas proporções são **pontos de partida**, não a distribuição fixa de todo tema.
+O Gemini analisa assunto, nível, foco e modo e retorna percentuais e justificativa.
+Uma sessão instrumental pode priorizar prática; uma leitura conceitual, teoria.
 
-O cálculo usa o método dos maiores restos para preservar cada minuto, com
-desempate pela ordem teoria, prática e revisão. Exemplos:
+A aplicação valida a saída com Pydantic e regras Python: inteiros, soma 100, mínimo
+10% por bloco e variação máxima de 25 pontos em teoria/prática e 15 em revisão,
+comparada à referência. Respostas que descumprem o contrato não viram propostas
+aprováveis. Esses limites são escolhas demonstrativas, não critérios pedagógicos
+validados. As bases ficam em `regras.py` e são enviadas ao modelo em cada pedido.
 
-- 120 minutos, normal: **36 / 60 / 24**.
-- 40 minutos, emergência: **8 / 24 / 8**.
-- 7 minutos, normal: **2 / 4 / 1**.
-- 1 minuto, normal: **0 / 1 / 0**; blocos sem tempo são indicados.
+O Python calcula os minutos pelo **método dos maiores restos**, preservando o total
+informado de 1 a 1.440 minutos. Para tempos mínimos, alguns blocos podem receber
+zero minutos e ficam explicitamente adiados na interface. A IA sugere o escopo das
+atividades considerando o tempo total; os textos não fixam tempos conflitantes.
 
-A sessão aceita de 1 a 1.440 minutos e um assunto de até 160 caracteres. Ao revisar,
-as atividades permanecem e apenas seus minutos mudam. A aplicação não garante a
-adequação pedagógica das sugestões nem acompanha o estudo efetivamente realizado.
-O modo emergência é uma regra demonstrativa, não um método de aprendizagem validado.
+Na demonstração, regras explícitas escolhem um perfil mais conceitual ou prático.
+Exemplo reproduzível: **ownership em Rust**, 120 minutos normal → **24 / 72 / 24**;
+40 minutos emergência → **4 / 28 / 8**, com texto adaptado. Esses números não devem
+ser apresentados como resultado obrigatório de uma chamada real ao Gemini.
 
-## Roteiro para a apresentação
+## Assuntos vagos e entradas sem intenção de estudo
 
-1. Criar uma sessão de **ownership em Rust**, com 120 minutos, no modo normal.
-2. Mostrar as atividades, os três blocos e o código do planejamento.
-3. Copiar o código; encerrar o servidor com `Ctrl+C` enquanto aguarda revisão.
-4. Iniciar o servidor novamente e abrir o planejamento pelo código ou URL.
-5. Informar 40 minutos e escolher emergência. Clicar **Aplicar alteração**.
-6. Conferir **8 / 24 / 8** e a tabela anterior/atual.
-7. Clicar **Aprovar plano** e mostrar o estado finalizado.
-8. Criar outra sessão para experimentar tempo curto ou assunto em branco.
+A análise considera todos os campos. Saudações soltas ou desabafos como **“que fome”**
+não devem gerar um roteiro inventado. A tela exibe a explicação e permite corrigir
+o assunto ou contextualizá-lo. Uma expressão aparentemente estranha pode ser um
+objeto válido de linguística, literatura ou outra área; por isso, não há uma lista
+de assuntos proibidos na integração Gemini.
 
-Fechar apenas a aba não comprova persistência após encerramento do processo.
-Mudar os campos também não altera o plano até clicar **Aplicar alteração**.
-A aprovação exige que os campos correspondam à proposta exibida.
+Em dúvida, a orientação ao modelo é **perguntar em vez de rejeitar**. Temas amplos
+podem gerar até três perguntas específicas. Não é possível garantir classificação
+sem erros: o estudante pode fornecer mais contexto, e a avaliação depende do modelo.
+A demonstração usa apenas alguns exemplos exatos e regras simples, não um filtro
+semântico completo. O sistema não verifica fontes ou correção acadêmica das sugestões.
 
-## Onde explicar ou alterar o código
+## Roteiro de apresentação
+
+1. Em demonstração, criar **ownership em Rust**, nível básico, 120 minutos normal.
+2. Mostrar atividades, proporções adaptadas, justificativa e pausa para revisão.
+3. Mudar para 40 minutos emergência e aplicar. Comparar **texto e minutos** com o anterior.
+4. Encerrar e reiniciar o servidor; abrir a sessão pelo nome no histórico.
+5. Aprovar e usar **Continuar este estudo**, informando um próximo tópico.
+6. Criar **Estatística** sem detalhes para demonstrar o esclarecimento.
+7. Testar **que fome**, corrigindo depois o contexto para um assunto de estudo.
+
+Para demonstrar a interpretação semântica e as perguntas geradas por IA, selecionar
+Gemini e repetir com outros temas. O modo offline garante apenas os exemplos das
+regras de demonstração. Fechar uma aba sozinho não comprova persistência do processo.
+
+## Organização e decisões de arquitetura
 
 | Arquivo | Responsabilidade |
 | --- | --- |
-| `regras.py` | Entradas, percentuais e cálculo dos minutos. |
-| `ia.py` | Demonstração, configuração e chamada única ao Gemini. |
-| `fluxo.py` | Estado, três nós, decisões, interrupções e SQLite. |
-| `app_web.py` | Formulários, botões, indicadores e comparação. |
-| `.streamlit/config.toml` | Tema, endereço local e porta. |
-| `tests/` | Verificações das regras, fluxo, integração e interface. |
+| `regras.py` | Limites, entradas, referências e cálculo exato dos minutos. |
+| `ia.py` | Pedido contextual, contrato Pydantic, demonstração, Gemini e erros seguros. |
+| `fluxo.py` | Estado, quatro nós, transições, retomada, contexto anterior e listagem. |
+| `app_web.py` | Formulários, histórico, esclarecimentos, revisão e comparação visual. |
+| `tests/` | Regras, contrato, fluxo, compatibilidade, recuperação e interface. |
 
-### Perguntas que você deve conseguir responder
+É uma aplicação local em um único processo, organizada por responsabilidade.
+Streamlit permite manter a interface em Python; SQLite evita configurar outro
+servidor; LangGraph coordena as pausas e retomadas. A IA propõe atividades e pesos,
+e funções determinísticas validam o contrato e preservam cada minuto.
 
-- **Onde o LangGraph é usado?** Na construção dos nós, transições e checkpoints,
-  em `construir_grafo()` de `fluxo.py`.
-- **Por que não apenas um `if`?** O `if` expressa a decisão, enquanto o runtime
-  coordena a pausa e a retomada do estado em diferentes execuções.
-- **Quem calcula os minutos?** Uma função Python determinística, não o modelo.
-- **Quem escolhe aprovar?** O estudante; a execução aguarda sua resposta.
-- **Por que revisar não repete a IA?** A volta do grafo aponta para o cálculo,
-  e não para o nó de geração.
-- **O que significa persistência aqui?** Recuperar o estado de um planejamento
-  em outro processo, usando o mesmo código e arquivo SQLite.
+`TypedDict` documenta o estado do grafo, mas não valida entradas em execução. Essa
+validação fica nas funções de serviço e nos modelos Pydantic da resposta da IA.
+A injeção de um gerador permite testar falhas e transições sem consumir a API.
 
-## LangSmith — complemento opcional
+Não há autenticação: o histórico é compartilhado entre acessos a esta instalação
+local. Os IDs identificam estados e não são senhas. Uso público com múltiplos
+usuários exigiria controle de acesso e outra avaliação de armazenamento/concorrência.
 
-Defina no `.env` e reinicie o servidor:
+## LangSmith opcional
 
 ```dotenv
 LANGSMITH_TRACING=true
 LANGSMITH_API_KEY=sua-chave
-LANGSMITH_PROJECT=telp-plano-b
+LANGSMITH_PROJECT=telp-esquematiza
 ```
 
-Execute uma sessão e consulte o projeto no painel do LangSmith para inspecionar as
-chamadas e os nós. A configuração usa o tracing integrado ao ecossistema LangChain;
-fica desativada por padrão. Habilitá-la envia registros ao serviço externo. O
-LangSmith permite inspecionar o processo e não substitui o SQLite nem implementa
-automaticamente avaliação de qualidade. Essa integração exige credenciais próprias.
+Configure no `.env`, reinicie e inspecione o projeto no painel do LangSmith.
+O tracing envia registros ao serviço externo e fica desligado por padrão.
+Ele não substitui o SQLite nem avalia automaticamente a qualidade pedagógica.
+Essa integração depende de credenciais próprias.
 
 ## Testar
 
@@ -166,35 +207,17 @@ python -m pip install -r requirements-dev.txt
 ./testar.sh
 ```
 
-Os testes são independentes de contas de IA. Verificam as duas distribuições em
-todo o intervalo permitido, pausa e aprovação, isolamento dos planos, não repetição
-da geração, tratamento de falha, recuperação em **outro processo Python** e os
-formulários da interface com `Streamlit AppTest`. A integração Gemini é exercitada
-com cliente simulado; testar uma chamada real exige a chave da sua conta.
-
-`requirements.in` contém as dependências diretas. `requirements.txt` fixa também
-as transitivas, e `requirements-dev.txt` acrescenta pytest e Ruff.
-
-## Relação com a avaliação
-
-- **Completude (30%):** criação, revisão, recálculo, retomada e aprovação.
-- **Inovação (20%):** adaptação ao imprevisto com intervenção humana, continuidade
-  e comparação visível. A interface, sozinha, não garante originalidade.
-- **Desafio ao vivo (30%):** parâmetros livres, entradas inválidas, valores curtos
-  e recuperação verificável. O enunciado não exige live coding.
-- **Domínio técnico (20%):** funções pequenas, regras explícitas e responsabilidades
-  separadas para permitir explicar e ajustar a implementação.
-
-A modalidade 3 admite LangGraph e uma funcionalidade útil e interativa. A aceitação
-das funcionalidades propostas fora da lista de exemplos deve ser validada pelo
-professor, conforme o enunciado fornecido.
+Os testes verificam a soma dos minutos em todo o intervalo permitido, perguntas,
+validação contextual, regeneração, aprovação sem nova chamada, falhas recuperáveis,
+continuação sem modificar a origem, histórico, checkpoints antigos e recuperação
+em outro processo Python. `Streamlit AppTest` verifica os formulários e a navegação.
+A integração Gemini é simulada na suíte, sem depender de rede ou credenciais.
+Uma verificação real usa a API da conta e é separada dos testes automatizados.
 
 ## Referências
 
-- [Graph API do LangGraph](https://docs.langchain.com/oss/python/langgraph/graph-api)
-- [Interrupções e revisão humana](https://docs.langchain.com/oss/python/langgraph/interrupts)
-- [Persistência](https://docs.langchain.com/oss/python/langgraph/persistence)
-- [Integração Gemini](https://docs.langchain.com/oss/python/integrations/chat/google_generative_ai)
-- [Disponibilidade dos modelos Gemini](https://aistudio.google.com/docs/deprecations#gemini-2.5-flash-models)
-- [Formulários Streamlit](https://docs.streamlit.io/develop/concepts/architecture/forms)
-- [Observabilidade LangSmith](https://docs.langchain.com/langsmith/observability)
+- [LangGraph: interrupções](https://docs.langchain.com/oss/python/langgraph/interrupts)
+- [LangGraph: persistência](https://docs.langchain.com/oss/python/langgraph/persistence)
+- [LangChain: Gemini e saída estruturada](https://docs.langchain.com/oss/python/integrations/chat/google_generative_ai)
+- [Streamlit: formulários](https://docs.streamlit.io/develop/concepts/architecture/forms)
+- [LangSmith: observabilidade](https://docs.langchain.com/langsmith/observability)
